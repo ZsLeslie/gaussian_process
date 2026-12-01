@@ -1,0 +1,119 @@
+# ==============================
+# Python 缓存文件
+# ==============================
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+
+# ==============================
+# 虚拟环境
+# ==============================
+venv/
+.venv/
+env/
+ENV/
+.python-version
+
+# ==============================
+# Python 打包与构建
+# ==============================
+build/
+dist/
+*.egg-info/
+.eggs/
+wheels/
+pip-wheel-metadata/
+MANIFEST
+
+# ==============================
+# 日志与临时文件
+# ==============================
+*.log
+logs/
+*.tmp
+*.temp
+*.bak
+*.swp
+*.swo
+*~
+
+# ==============================
+# 测试与代码覆盖率
+# ==============================
+.pytest_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml/
+nosetests.xml/
+test-results/
+
+# ==============================
+# 类型检查与代码检查
+# ==============================
+.mypy_cache/
+.dmypy.json
+.pyre/
+.pytype/
+.ruff_cache/
+
+# ==============================
+# IDE 配置
+# ==============================
+.idea/
+.vscode/
+*.sublime-workspace
+*.sublime-project
+
+# ==============================
+# Jupyter Notebook
+# ==============================
+.ipynb_checkpoints/
+
+# ==============================
+# 操作系统文件
+# ==============================
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# ==============================
+# 环境变量与敏感信息
+# ==============================
+.env
+.env.*
+!.env.example
+!.env.template
+secrets/
+*.pem
+*.key
+
+# ==============================
+# 数据与实验输出（按项目需要调整）
+# ==============================
+output/
+outputs/
+runs/
+checkpoints/
+results/
+experiments/
+images/
+masks/
+mapping*/
+sparse/
+
+# ==============================
+# 模型权重文件（按项目需要调整）
+# ==============================
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.engine
+*.weights
+*.ply
+*.json
+cfg_args
