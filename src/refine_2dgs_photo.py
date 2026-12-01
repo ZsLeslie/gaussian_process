@@ -13,10 +13,9 @@ from scipy.special import expit, logit
 from scipy.spatial.transform import Rotation
 
 from align_2dgs_to_enu import align_ply
-from ply_io import atomic_ply_output, json_comment, read_ply_header
+from ply_io import atomic_ply_output, json_comment, ply_header_with_vertex_count, read_ply_header
 from project_2dgs_photo import load_mapping
 from render_2dgs_mapping import _view_colors, render_mapping
-from sample_2dgs_photo_layer import ply_header_with_vertex_count
 from select_2dgs_photo_parents import select_photo_parents
 from split_2dgs_photo_geometry import split_parent_gaussians
 

@@ -42,6 +42,16 @@ def read_ply_header(source):
     return header, vertex_count, properties
 
 
+def ply_header_with_vertex_count(header, count):
+    lines = header.splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        if line.split()[:2] == [b"element", b"vertex"]:
+            ending = b"\r\n" if line.endswith(b"\r\n") else b"\n"
+            lines[i] = f"element vertex {count}".encode("ascii") + ending
+            return b"".join(lines)
+    raise ValueError("PLY header does not declare vertices")
+
+
 def json_comment(name, data, line_ending):
     text = f"comment {name} " + json.dumps(data, separators=(",", ":"), allow_nan=False)
     return text.encode("ascii") + line_ending
