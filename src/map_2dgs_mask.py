@@ -18,6 +18,7 @@ from render_2dgs_mapping import render_mapping
 DATASET = Path(r"D:\Data\DjiData\拍摄带畸变参数")
 QUERY_CALIBRATION = Path(r"D:\Data\DjiData\24PYIZ4wKO\calib_m4e.json")
 QUERY_NAME = "1789805870959.jpg"
+INPUT_ERRORS = (OSError, KeyError, TypeError, ValueError, cv2.error)
 
 
 def read_json(path):
@@ -93,6 +94,12 @@ def get_georeference(args, embedded, stage):
     return georeference, "EXIF fit to cameras.json"
 
 
+def load_scene(args, stage):
+    count, embedded = read_model_georeference(args.model)
+    georeference, source = get_georeference(args, embedded, stage)
+    return count, "enu" if embedded is not None else "model", georeference, source
+
+
 def save_overlay(photo, result, mask, path):
     render = result["rgb"]
     strength = 0.5 * np.clip(result["alpha"], 0, 1)[..., None]
@@ -106,7 +113,7 @@ def save_overlay(photo, result, mask, path):
     Image.fromarray(np.concatenate(panels, axis=1)).save(path)
 
 
-def run_pipeline(args):
+def run_pipeline(args, scene=None):
     output_dir = args.output_dir
     if os.path.lexists(output_dir):
         raise FileExistsError(f"output directory already exists: {output_dir}")
@@ -120,11 +127,10 @@ def run_pipeline(args):
     if mask.shape != photo.shape[:2] or not mask.any():
         raise ValueError("mask must be nonempty and have the same dimensions as the query image")
 
-    count, embedded = read_model_georeference(args.model)
     camera_matrix, calibration_source = query_camera_matrix(args, photo.shape[1::-1], args.pose)
     with TemporaryDirectory(prefix=".mask-mapping-", dir=output_parent) as temporary:
         stage = Path(temporary).resolve()
-        georeference, georeference_source = get_georeference(args, embedded, stage)
+        count, model_frame, georeference, georeference_source = scene if scene is not None else load_scene(args, stage)
         print("[1-3/4] Select references, match sparse tracks, and solve PnP.", flush=True)
         localization = localize_image(args.image, args.pose, args.sparse, args.reference_images,
                                       georeference, camera_matrix, args.references)
@@ -140,9 +146,8 @@ def run_pipeline(args):
               f"{split['rotation_difference_deg']:.3f} degrees.", flush=True)
 
         print(f"[4/4] Render and map mask pixels against {count:,} 2D Gaussians.", flush=True)
-        model_frame = "enu" if embedded is not None else "model"
         scene_scale = float(georeference["model_to_enu"]["scale"])
-        meters_per_unit = 1.0 if embedded is not None else scene_scale
+        meters_per_unit = 1.0 if model_frame == "enu" else scene_scale
         # The upstream rasterizer clips at 0.2 training units, in either PLY frame.
         result = render_mapping(args.model, np.asarray(localization[f"camera_to_{model_frame}"]),
                                 camera_matrix, mask, meters_per_unit=meters_per_unit, near_m=0.2 * scene_scale)
@@ -178,12 +183,71 @@ def run_pipeline(args):
             raise FileExistsError(f"output directory already exists: {output_dir}")
         stage.rename(output_dir)
     print(f"Mapped {valid_pixels:,} of {np.count_nonzero(mask):,} mask pixels. Saved outputs to {output_dir}", flush=True)
+    return localization["mask_mapping"]
+
+
+def read_batch(manifest):
+    manifest = manifest.resolve()
+    items = read_json(manifest)
+    if not isinstance(items, list) or not items:
+        raise ValueError(f"{manifest}: expected a nonempty JSON array of mapping jobs")
+
+    keys = ("image", "pose", "mask")
+    jobs = []
+    for index, item in enumerate(items, 1):
+        if not isinstance(item, dict) or set(item) != set(keys):
+            raise ValueError(f"{manifest}: job {index} must contain image, pose and mask paths")
+        if any(not isinstance(item[key], str) or not item[key].strip() for key in keys):
+            raise ValueError(f"{manifest}: job {index} paths must be nonempty strings")
+        jobs.append({key: manifest.parent / item[key] for key in keys})
+    return jobs
+
+
+def run_batch(args):
+    jobs = read_batch(args.batch)
+    output_dir = args.output_dir
+    if os.path.lexists(output_dir):
+        raise FileExistsError(f"output directory already exists: {output_dir}")
+    parent = output_dir.parent.resolve()
+    parent.mkdir(parents=True, exist_ok=True)
+    output_dir = parent / output_dir.name
+    with TemporaryDirectory(prefix=".mask-scene-", dir=parent) as temporary:
+        scene = load_scene(args, Path(temporary))
+    output_dir.mkdir()
+
+    results = []
+    for index, paths in enumerate(jobs, 1):
+        destination = output_dir / f"{index:03d}_{paths['image'].stem}"
+        job = argparse.Namespace(**{**vars(args), **paths, "output_dir": destination})
+        record = {**{key: str(path) for key, path in paths.items()}, "output_dir": destination.name}
+        print(f"[{index}/{len(jobs)}] {job.image.name} with {job.mask.name}", flush=True)
+        try:
+            cv2.setRNGSeed(7)
+            stats = run_pipeline(job, scene)
+            record.update(status="ok", masked_pixels=stats["masked_pixels"], valid_pixels=stats["valid_pixels"])
+        except INPUT_ERRORS as error:
+            record.update(status="failed", error=str(error))
+            print(f"Job {index} failed: {error}", flush=True)
+        results.append(record)
+
+    succeeded = sum(record["status"] == "ok" for record in results)
+    failed = len(results) - succeeded
+    summary = {"total": len(results), "succeeded": succeeded, "failed": failed, "jobs": results}
+    summary_path = output_dir / "batch_summary.json"
+    with TemporaryDirectory(prefix=".summary-", dir=output_dir) as temporary:
+        staged_summary = Path(temporary) / summary_path.name
+        staged_summary.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        staged_summary.rename(summary_path)
+    print(f"Batch finished: {succeeded} succeeded, {failed} failed. Summary: {summary_path}", flush=True)
+    return failed
 
 
 def main():
     workspace = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description="Localize a query image using COLMAP tracks and map its mask to 2DGS.")
-    parser.add_argument("--image", type=Path, default=workspace / "images" / QUERY_NAME)
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--image", type=Path, default=workspace / "images" / QUERY_NAME)
+    inputs.add_argument("--batch", type=Path, help="JSON array of jobs with image, pose and mask paths")
     parser.add_argument("--pose", type=Path, help="query sidecar JSON (default: IMAGE.jpg.json)")
     parser.add_argument("--mask", type=Path, help="binary mask (default: masks/IMAGE_STEM.png)")
     parser.add_argument("--sparse", type=Path, default=workspace / "sparse" / "0")
@@ -200,16 +264,27 @@ def main():
     intrinsics.add_argument("--calibration", type=Path, help="calibration JSON with K and image dimensions")
     intrinsics.add_argument("--intrinsics", type=float, nargs=4, metavar=("FX", "FY", "CX", "CY"),
                             help="intrinsics of the processed, undistorted query image")
-    parser.add_argument("--output-dir", type=Path, help="new output directory (default: mask_mapping/IMAGE_STEM)")
+    parser.add_argument("--output-dir", type=Path,
+                        help="new output directory (default: mask_mapping/IMAGE_STEM or mask_mapping/BATCH_STEM_batch)")
     args = parser.parse_args()
     args.workspace = workspace
-    args.pose = args.pose or args.image.with_name(args.image.name + ".json")
-    args.mask = args.mask or workspace / "masks" / f"{args.image.stem}.png"
-    args.output_dir = args.output_dir or workspace / "mask_mapping" / args.image.stem
+    if args.references < 2:
+        parser.error("--references must be at least 2")
+
     try:
-        cv2.setRNGSeed(7)
-        run_pipeline(args)
-    except (OSError, KeyError, ValueError, cv2.error) as error:
+        if args.batch is not None:
+            if args.pose is not None or args.mask is not None:
+                parser.error("--pose and --mask must be specified per job in the batch JSON")
+            args.output_dir = args.output_dir or workspace / "mask_mapping" / f"{args.batch.stem}_batch"
+            if run_batch(args):
+                parser.exit(1)
+        else:
+            args.pose = args.pose or args.image.with_name(args.image.name + ".json")
+            args.mask = args.mask or workspace / "masks" / f"{args.image.stem}.png"
+            args.output_dir = args.output_dir or workspace / "mask_mapping" / args.image.stem
+            cv2.setRNGSeed(7)
+            run_pipeline(args)
+    except INPUT_ERRORS as error:
         parser.exit(1, f"Error: {error}\n")
 
 
